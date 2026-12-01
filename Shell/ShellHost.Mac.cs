@@ -39,7 +39,7 @@ namespace WinMorph.Shell
             // the menu bar is see-through like on Tahoe; alpha 1 keeps the strip clickable
             NewBar(Edge.Top, MacStyle.MenuBarHeight, false, MenuBar(), B(0xFFFFFF, 1));
             double reserve = MacStyle.DockIcon + 12 + 8;
-            startBar = NewBar(Edge.Bottom, reserve, false, MacDock(), Brushes.Transparent);
+            startBar = NewBar(Edge.Bottom, reserve, false, MacDock(), Brushes.Transparent, MacStyle.DockIcon * (DockMagnify - 1) + 4);
         }
 
         // ================= menu bar =================
@@ -393,7 +393,8 @@ namespace WinMorph.Shell
             var extras = new StackPanel { Orientation = Orientation.Horizontal };
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 0, 5, 0) };
             row.Children.Add(apps);
-            row.Children.Add(new Border { Width = 1, Margin = new Thickness(6, 10, 6, 12), Background = B(0x000000, 40) });
+            var sep = new Border { Width = 1, Margin = new Thickness(6, 10, 6, 12), Background = B(0x000000, 40), RenderTransform = new TranslateTransform() };
+            row.Children.Add(sep);
             row.Children.Add(extras);
             var pane = MacStyle.Glass(row, 22, C(0xFFFFFF, 92), shadow: true);
             pane.Height = icon + 12;
@@ -455,7 +456,55 @@ namespace WinMorph.Shell
                 trashImg.Source = MacStyle.Own(now ? "trash-full" : "trash");
             });
 
-            var host = new Grid();
+            // magnification: the icons near the pointer grow, their neighbours make room and the glass widens
+            row.HorizontalAlignment = HorizontalAlignment.Center;
+            const double sepW = 13;
+            double tw = icon + 2;
+            double[] cur = new double[0], goal = new double[0];
+            bool running = false;
+            DateTime lastTick = DateTime.Now;
+            List<MacDockTile> Tiles() => apps.Children.Cast<FrameworkElement>().Concat(extras.Children.Cast<FrameworkElement>()).Select(x => x.Tag as MacDockTile).Where(x => x != null).ToList();
+            void Frame(object s, EventArgs e)
+            {
+                var ts = Tiles();
+                if (cur.Length != ts.Count) { cur = ts.Select(x => 1.0).ToArray(); goal = cur.ToArray(); }
+                double dt = Math.Min(0.05, (DateTime.Now - lastTick).TotalSeconds); lastTick = DateTime.Now;
+                double k = 1 - Math.Exp(-dt * 24);
+                bool moving = false;
+                for (int i = 0; i < cur.Length; i++)
+                {
+                    cur[i] += (goal[i] - cur[i]) * k;
+                    if (Math.Abs(goal[i] - cur[i]) < 0.002) cur[i] = goal[i]; else moving = true;
+                }
+                DockLayout(ts, cur, apps.Children.Count, tw, sepW, pane, sep);
+                if (!moving) { CompositionTarget.Rendering -= Frame; running = false; }
+            }
+            void Aim(double? px)
+            {
+                var ts = Tiles();
+                if (goal.Length != ts.Count) { cur = ts.Select(x => 1.0).ToArray(); goal = cur.ToArray(); }
+                double x0 = 0; int na = apps.Children.Count;
+                for (int i = 0; i < ts.Count; i++)
+                {
+                    if (i == na) x0 += sepW;
+                    double c = x0 + tw / 2; x0 += tw;
+                    goal[i] = px == null ? 1 : 1 + (DockMagnify - 1) * DockBell(Math.Abs(px.Value - c));
+                }
+                if (!running && !preview) { running = true; lastTick = DateTime.Now; CompositionTarget.Rendering += Frame; }
+            }
+            previewDockHover = n =>
+            {
+                var ts = Tiles(); if (ts.Count == 0) return;
+                n = Math.Max(0, Math.Min(ts.Count - 1, n));
+                double x0 = 0; int na = apps.Children.Count;
+                for (int i = 0; i <= n; i++) { if (i == na) x0 += sepW; if (i == n) { Aim(x0 + tw / 2 + 6); break; } x0 += tw; }
+                cur = goal.ToArray();
+                DockLayout(ts, cur, na, tw, sepW, pane, sep);
+            };
+
+            var host = new Grid { Background = Brushes.Transparent };
+            host.MouseMove += (s, e) => { if (MacMenu.Current == null) Aim(e.GetPosition(row).X); };
+            host.MouseLeave += (s, e) => Aim(null);
             host.Children.Add(pane);
             if (!preview) pane.Loaded += (s, e) =>
             {
@@ -465,6 +514,32 @@ namespace WinMorph.Shell
                 tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(520)) { EasingFunction = MacStyle.OutQuint });
             };
             return host;
+        }
+
+        public const double DockMagnify = 1.7;
+        Action<int> previewDockHover;
+
+        /// <summary>Cosine bell: 1 on the pointer, 0 beyond two and a half icons.</summary>
+        static double DockBell(double d) { const double reach = 150; return d >= reach ? 0 : 0.5 * (1 + Math.Cos(Math.PI * d / reach)); }
+
+        sealed class MacDockTile { public readonly ScaleTransform Scale = new ScaleTransform(1, 1); public readonly TranslateTransform Shift = new TranslateTransform(); public Popup Pop; }
+
+        /// <summary>Sizes the icons by their scale, shifts every tile so the neighbours make room, widens the glass.</summary>
+        static void DockLayout(List<MacDockTile> ts, double[] cur, int appCount, double tw, double sepW, FrameworkElement pane, FrameworkElement sep)
+        {
+            double baseW = ts.Count * tw + sepW, total = sepW;
+            for (int i = 0; i < ts.Count; i++) total += tw * cur[i];
+            double x = (baseW - total) / 2, x0 = 0;
+            for (int i = 0; i < ts.Count; i++)
+            {
+                if (i == appCount) { ((TranslateTransform)sep.RenderTransform).X = x - x0; x += sepW; x0 += sepW; }
+                double w = tw * cur[i];
+                ts[i].Scale.ScaleX = ts[i].Scale.ScaleY = cur[i];
+                ts[i].Shift.X = x + w / 2 - (x0 + tw / 2);
+                if (ts[i].Pop != null && ts[i].Pop.IsOpen) ts[i].Pop.VerticalOffset = -(cur[i] - 1) * MacStyle.DockIcon;
+                x += w; x0 += tw;
+            }
+            pane.Width = Math.Abs(total - baseW) < 0.01 ? double.NaN : total + 10;
         }
 
         static bool IsSettings(AppEntry a) => (a.ParsingPath ?? "").IndexOf("immersivecontrolpanel", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -479,9 +554,12 @@ namespace WinMorph.Shell
             im.Source = img; im.Width = icon; im.Height = icon; im.VerticalAlignment = VerticalAlignment.Top; im.Margin = new Thickness(0, 2, 0, 0);
             RenderOptions.SetBitmapScalingMode(im, BitmapScalingMode.HighQuality);
             var lift = new TranslateTransform();
-            im.RenderTransform = lift;
+            var dt = new MacDockTile();
+            var grow = new TransformGroup { Children = { dt.Scale, lift } };
+            g.Tag = dt; g.RenderTransform = dt.Shift;
+            im.RenderTransformOrigin = new Point(0.5, 1); im.RenderTransform = grow;
             g.Children.Add(im);
-            var press = new Rectangle { Width = icon, Height = icon, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0), Fill = B(0x000000, 95), OpacityMask = new ImageBrush(img), Visibility = Visibility.Hidden, RenderTransform = lift, IsHitTestVisible = false };
+            var press = new Rectangle { Width = icon, Height = icon, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0), Fill = B(0x000000, 95), OpacityMask = new ImageBrush(img), Visibility = Visibility.Hidden, RenderTransform = grow, RenderTransformOrigin = new Point(0.5, 1), IsHitTestVisible = false };
             g.Children.Add(press);
             bool running = wins.Count > 0;
             if (running) g.Children.Add(new Ellipse { Width = 4, Height = 4, Fill = B(0x1D1D1F, 200), VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 2.5) });
@@ -494,7 +572,8 @@ namespace WinMorph.Shell
                 Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Direction = 270, Opacity = 0.22 },
             };
             var pop = new Popup { Child = label, PlacementTarget = g, Placement = PlacementMode.Custom, AllowsTransparency = true, PopupAnimation = PopupAnimation.Fade, StaysOpen = true };
-            pop.CustomPopupPlacementCallback = (popup, target, offset) => new[] { new CustomPopupPlacement(new Point((target.Width - popup.Width) / 2, -popup.Height + 4), PopupPrimaryAxis.Horizontal) };
+            pop.CustomPopupPlacementCallback = (popup, target, offset) => new[] { new CustomPopupPlacement(new Point((target.Width - popup.Width) / 2, -popup.Height + 4 + offset.Y), PopupPrimaryAxis.Horizontal) };
+            dt.Pop = pop;
             g.MouseEnter += (s, e) => { if (!preview && MacMenu.Current == null) pop.IsOpen = true; };
             g.MouseLeave += (s, e) => { pop.IsOpen = false; press.Visibility = Visibility.Hidden; };
             g.Unloaded += (s, e) => pop.IsOpen = false;   // the Dock was rebuilt under the pointer

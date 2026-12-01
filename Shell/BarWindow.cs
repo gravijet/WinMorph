@@ -28,8 +28,11 @@ namespace WinMorph.Shell
         public readonly int MonitorIndex;
         public event Action DisplayChanged;
 
-        public BarWindow(Edge edge, double thicknessDip, bool blur = false, uint blurAbgr = 0, int monitorIndex = 0)
+        readonly double overflow;   // transparent strip beyond the reserved area (the Dock's magnified icons)
+
+        public BarWindow(Edge edge, double thicknessDip, bool blur = false, uint blurAbgr = 0, int monitorIndex = 0, double overflowDip = 0)
         {
+            overflow = overflowDip;
             MonitorIndex = monitorIndex;
             Edge = edge;
             thickness = thicknessDip;
@@ -90,7 +93,8 @@ namespace WinMorph.Shell
                 case Edge.Right: abd.rc.Left = abd.rc.Right - t; break;
             }
             W32.SHAppBarMessage(3, ref abd); // ABM_SETPOS
-            W32.SetWindowPos(hwnd, (IntPtr)(-1), abd.rc.Left, abd.rc.Top, abd.rc.Right - abd.rc.Left, abd.rc.Bottom - abd.rc.Top, 0x0010 | 0x0040); // NOACTIVATE | SHOWWINDOW
+            int extra = Edge == Edge.Bottom ? (int)Math.Round(overflow * scale) : 0;
+            W32.SetWindowPos(hwnd, (IntPtr)(-1), abd.rc.Left, abd.rc.Top - extra, abd.rc.Right - abd.rc.Left, abd.rc.Bottom - abd.rc.Top + extra, 0x0010 | 0x0040); // NOACTIVATE | SHOWWINDOW
         }
 
         IntPtr WndProc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)

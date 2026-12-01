@@ -221,6 +221,7 @@ namespace WinMorph.Shell
         {
             foreach (var r in refreshers) r();
             foreach (var c in clockUpdaters) c();
+            if (int.TryParse(Environment.GetEnvironmentVariable("WINMORPH_DOCK_HOVER"), out int hoverTile)) previewDockHover?.Invoke(hoverTile);   // test aid: screenshot with the pointer on a Dock icon
             var root = new Grid { Width = w, Height = h, ClipToBounds = true };
             root.Children.Add(new Image { Source = Core.WallpaperArt.Render(p, (int)(w * outScale), (int)(h * outScale), false), Stretch = Stretch.Fill });
             var dock = new DockPanel { LastChildFill = true };
@@ -551,11 +552,11 @@ namespace WinMorph.Shell
             }
         }
 
-        BarWindow NewBar(Edge edge, double thickness, bool blur, UIElement content, Brush bg)
+        BarWindow NewBar(Edge edge, double thickness, bool blur, UIElement content, Brush bg, double overflow = 0)
         {
             if (preview) { previewBars.Add((edge, thickness, content, bg)); return null; }
             uint abgr = 0;
-            var w = new BarWindow(edge, thickness, blur, abgr, building) { Content = new Border { Background = bg, Child = content } };
+            var w = new BarWindow(edge, thickness, blur, abgr, building, overflow) { Content = new Border { Background = bg, Child = content } };
             TextOptions.SetTextFormattingMode(w, TextFormattingMode.Ideal);
             bars.Add(w);
             return w;
